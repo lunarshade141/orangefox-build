@@ -71,14 +71,17 @@ jobs:
           "$GITHUB_WORKSPACE/dtgen_venv/bin/pip" install --upgrade pip twrpdtgen
           "$GITHUB_WORKSPACE/dtgen_venv/bin/python" -m twrpdtgen recovery.img -o gen
 
+          GEN_TREE="$(find gen -maxdepth 3 -type d \( -name "onclite" -o -name "onc" \) | head -n 1 || true)"
+          test -n "$GEN_TREE"
+
           TREE="$FOX_DIR/device/xiaomi/onclite"
           mkdir -p "$TREE/prebuilt"
           cp -r "$GEN_TREE/." "$TREE/"
 
-          if [ -f "$TREE/omni_onclite.mk" ]; then
-            mv "$TREE/omni_onclite.mk" "$TREE/twrp_onclite.mk"
-            sed -i 's/omni_onclite/twrp_onclite/g; s#vendor/omni#vendor/twrp#g' "$TREE"/*.mk
-          fi
+          for mk in "$TREE"/*_onc.mk "$TREE"/omni_onclite.mk; do
+            [ -f "$mk" ] && mv "$mk" "$TREE/twrp_onclite.mk"
+          done
+          sed -i 's/omni_onclite/twrp_onclite/g; s/omni_onc/twrp_onclite/g; s/twrp_onc/twrp_onclite/g; s#_onc#_onclite#g; s#vendor/omni#vendor/twrp#g' "$TREE"/*.mk 2>/dev/null || true
 
           python3 "$FOX_DIR/system/tools/mkbootimg/unpack_bootimg.py" --boot_img boot.img --out boot_out
           cp boot_out/kernel "$TREE/prebuilt/kernel"
