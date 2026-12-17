@@ -87,11 +87,7 @@ jobs:
             printf '\nTARGET_PREBUILT_KERNEL := device/xiaomi/onclite/prebuilt/kernel\n' >> "$TREE/BoardConfig.mk"
           fi
 
-          cat <<'EOF' >> "$TREE/vendorsetup.sh"
-export OF_SCREEN_H=2280
-export FOX_VANILLA_BUILD=1
-export OF_FORCE_PREBUILT_KERNEL=1
-EOF
+          printf 'export OF_SCREEN_H=2280\nexport FOX_VANILLA_BUILD=1\nexport OF_FORCE_PREBUILT_KERNEL=1\n' >> "$TREE/vendorsetup.sh"
 
           rm -rf recovery.img boot.img boot_out gen fox_scripts fox_sync
 
@@ -115,7 +111,7 @@ EOF
           path: fox_*/device/xiaomi/onclite
           include-hidden-files: true
           if-no-files-found: warn
-
+          
       - name: Upload OrangeFox output
         uses: actions/upload-artifact@v4
         with:
