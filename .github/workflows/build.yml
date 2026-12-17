@@ -1,13 +1,23 @@
 name: OrangeFox onclite
+
 on:
   workflow_dispatch:
     inputs:
-      recovery_url: {description: Stock recovery.img link, required: true}
-      boot_url: {description: Hadad boot.img link, required: true}
+      recovery_url:
+        description: Stock recovery.img link
+        required: true
+      boot_url:
+        description: Stock/patched boot.img link
+        required: true
+      fox_branch:
+        description: OrangeFox branch (e.g. 12.1 or 14.1)
+        required: false
+        default: "12.1"
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 360
+    timeout-minutes: 180
     steps:
       - name: Deep clean
         run: |
@@ -21,66 +31,94 @@ jobs:
           sudo docker image prune -af
           sudo apt-get clean
           after=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
-          echo "Free before: ${before}G"
-          echo "Free after:  ${after}G"
-          echo "Cleaned:     $((after - before))G"
+          echo "Free before: ${before}G | Free after: ${after}G | Freed: $((after - before))G"
           df -h / /mnt
 
-      - uses: easimon/maximize-build-space@v10
+      - name: Maximize build space
+        uses: easimon/maximize-build-space@v10
         with:
           root-reserve-mb: 8192
           swap-size-mb: 8192
 
-      - name: Space available for build
+      - name: Check workspace disk
         run: df -h "$GITHUB_WORKSPACE"
 
-      - name: Build
+      - name: Build OrangeFox
         shell: bash
         run: |
-          set -eo pipefail
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          git config --global user.name builder
-          git config --global user.email builder@example.com
-          sudo apt-get update
-          sudo apt-get install -y git aria2 cpio pipx
-          git clone https://gitlab.com/OrangeFox/misc/scripts
-          (cd scripts && sudo bash setup/android_build_env.sh)
-          git clone https://gitlab.com/OrangeFox/sync.git
-          FOX=$GITHUB_WORKSPACE/fox_14.1
-          (cd sync && ./orangefox_sync.sh --branch 14.1 --path $FOX)
 
-          curl -fL "${{ inputs.recovery_url }}" -o recovery.img
-          curl -fL "${{ inputs.boot_url }}" -o boot.img
+          git config --global user.name "builder"
+          git config --global user.email "builder@example.com"
+
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git aria2 cpio pipx curl ca-certificates
+
+          git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts fox_scripts
+          (cd fox_scripts && sudo bash setup/android_build_env.sh)
+
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git fox_sync
+          BRANCH="${{ inputs.fox_branch }}"
+          FOX_DIR="$GITHUB_WORKSPACE/fox_${BRANCH}"
+          (cd fox_sync && ./orangefox_sync.sh --branch "$BRANCH" --path "$FOX_DIR")
+
+          curl -fsSL "${{ inputs.recovery_url }}" -o recovery.img
+          curl -fsSL "${{ inputs.boot_url }}" -o boot.img
+          test -s recovery.img && test -s boot.img
+
           pipx run twrpdtgen recovery.img -o gen
-          TREE=$FOX/device/xiaomi/onclite
-          mkdir -p $TREE
-          cp -r gen/*/onclite/. $TREE/
-          if [ -f $TREE/omni_onclite.mk ]; then
-            mv $TREE/omni_onclite.mk $TREE/twrp_onclite.mk
-            sed -i 's/omni_onclite/twrp_onclite/g; s#vendor/omni#vendor/twrp#g' $TREE/*.mk
+          GEN_TREE=$(find gen -maxdepth 3 -type d -name "onclite" | head -n 1)
+          test -n "$GEN_TREE"
+
+          TREE="$FOX_DIR/device/xiaomi/onclite"
+          mkdir -p "$TREE/prebuilt"
+          cp -r "$GEN_TREE/." "$TREE/"
+
+          if [ -f "$TREE/omni_onclite.mk" ]; then
+            mv "$TREE/omni_onclite.mk" "$TREE/twrp_onclite.mk"
+            sed -i 's/omni_onclite/twrp_onclite/g; s#vendor/omni#vendor/twrp#g' "$TREE"/*.mk
           fi
 
-          python3 $FOX/system/tools/mkbootimg/unpack_bootimg.py --boot_img boot.img --out boot
-          mkdir -p $TREE/prebuilt
-          cp boot/kernel $TREE/prebuilt/kernel
-          echo 'TARGET_PREBUILT_KERNEL := device/xiaomi/onclite/prebuilt/kernel' >> $TREE/BoardConfig.mk
-          printf 'export OF_SCREEN_H=2280\nexport FOX_VANILLA_BUILD=1\nexport OF_FORCE_PREBUILT_KERNEL=1\n' >> $TREE/vendorsetup.sh
+          python3 "$FOX_DIR/system/tools/mkbootimg/unpack_bootimg.py" --boot_img boot.img --out boot_out
+          cp boot_out/kernel "$TREE/prebuilt/kernel"
 
-          cd $FOX
-          set +e
-          export ALLOW_MISSING_DEPENDENCIES=true FOX_BUILD_DEVICE=onclite LC_ALL=C
+          if ! grep -q '^TARGET_PREBUILT_KERNEL' "$TREE/BoardConfig.mk" 2>/dev/null; then
+            printf '\nTARGET_PREBUILT_KERNEL := device/xiaomi/onclite/prebuilt/kernel\n' >> "$TREE/BoardConfig.mk"
+          fi
+
+          cat <<'EOF' >> "$TREE/vendorsetup.sh"
+export OF_SCREEN_H=2280
+export FOX_VANILLA_BUILD=1
+export OF_FORCE_PREBUILT_KERNEL=1
+EOF
+
+          rm -rf recovery.img boot.img boot_out gen fox_scripts fox_sync
+
+          cd "$FOX_DIR"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_BUILD_DEVICE=onclite
+          export LC_ALL=C
+
+          set +u
           source build/envsetup.sh
-          lunch twrp_onclite-ap2a-eng && mka adbd recoveryimage
+          lunch "twrp_onclite-ap2a-eng"
+          set -u
 
-      - uses: actions/upload-artifact@v4
+          mka -j"$(nproc)" adbd recoveryimage
+
+      - name: Upload generated device tree
+        uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: device-tree
-          path: fox_14.1/device/xiaomi/onclite
+          name: device-tree-onclite
+          path: fox_*/device/xiaomi/onclite
           include-hidden-files: true
+          if-no-files-found: warn
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload OrangeFox output
+        uses: actions/upload-artifact@v4
         with:
           name: orangefox-onclite
-          path: fox_14.1/out/target/product/onclite/OrangeFox*
+          path: fox_*/out/target/product/onclite/OrangeFox*
           if-no-files-found: error
