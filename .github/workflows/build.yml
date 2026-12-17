@@ -1,0 +1,86 @@
+name: OrangeFox onclite
+on:
+  workflow_dispatch:
+    inputs:
+      recovery_url: {description: Stock recovery.img link, required: true}
+      boot_url: {description: Hadad boot.img link, required: true}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Deep clean
+        run: |
+          before=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache \
+            /usr/share/swift /usr/local/share/boost \
+            /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/local/julia* \
+            /opt/az /usr/share/miniconda /home/linuxbrew
+          sudo docker image prune -af
+          sudo apt-get clean
+          after=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+          echo "Free before: ${before}G"
+          echo "Free after:  ${after}G"
+          echo "Cleaned:     $((after - before))G"
+          df -h / /mnt
+
+      - uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 8192
+
+      - name: Space available for build
+        run: df -h "$GITHUB_WORKSPACE"
+
+      - name: Build
+        shell: bash
+        run: |
+          set -eo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git config --global user.name builder
+          git config --global user.email builder@example.com
+          sudo apt-get update
+          sudo apt-get install -y git aria2 cpio pipx
+          git clone https://gitlab.com/OrangeFox/misc/scripts
+          (cd scripts && sudo bash setup/android_build_env.sh)
+          git clone https://gitlab.com/OrangeFox/sync.git
+          FOX=$GITHUB_WORKSPACE/fox_14.1
+          (cd sync && ./orangefox_sync.sh --branch 14.1 --path $FOX)
+
+          curl -fL "${{ inputs.recovery_url }}" -o recovery.img
+          curl -fL "${{ inputs.boot_url }}" -o boot.img
+          pipx run twrpdtgen recovery.img -o gen
+          TREE=$FOX/device/xiaomi/onclite
+          mkdir -p $TREE
+          cp -r gen/*/onclite/. $TREE/
+          if [ -f $TREE/omni_onclite.mk ]; then
+            mv $TREE/omni_onclite.mk $TREE/twrp_onclite.mk
+            sed -i 's/omni_onclite/twrp_onclite/g; s#vendor/omni#vendor/twrp#g' $TREE/*.mk
+          fi
+
+          python3 $FOX/system/tools/mkbootimg/unpack_bootimg.py --boot_img boot.img --out boot
+          mkdir -p $TREE/prebuilt
+          cp boot/kernel $TREE/prebuilt/kernel
+          echo 'TARGET_PREBUILT_KERNEL := device/xiaomi/onclite/prebuilt/kernel' >> $TREE/BoardConfig.mk
+          printf 'export OF_SCREEN_H=2280\nexport FOX_VANILLA_BUILD=1\nexport OF_FORCE_PREBUILT_KERNEL=1\n' >> $TREE/vendorsetup.sh
+
+          cd $FOX
+          set +e
+          export ALLOW_MISSING_DEPENDENCIES=true FOX_BUILD_DEVICE=onclite LC_ALL=C
+          source build/envsetup.sh
+          lunch twrp_onclite-ap2a-eng && mka adbd recoveryimage
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-tree
+          path: fox_14.1/device/xiaomi/onclite
+          include-hidden-files: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orangefox-onclite
+          path: fox_14.1/out/target/product/onclite/OrangeFox*
+          if-no-files-found: error
