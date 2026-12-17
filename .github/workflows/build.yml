@@ -67,9 +67,9 @@ jobs:
           curl -fsSL "${{ inputs.boot_url }}" -o boot.img
           test -s recovery.img && test -s boot.img
 
-          pipx run twrpdtgen recovery.img -o gen
-          GEN_TREE=$(find gen -maxdepth 3 -type d -name "onclite" | head -n 1)
-          test -n "$GEN_TREE"
+          python3 -m venv "$GITHUB_WORKSPACE/dtgen_venv"
+          "$GITHUB_WORKSPACE/dtgen_venv/bin/pip" install --upgrade pip twrpdtgen
+          "$GITHUB_WORKSPACE/dtgen_venv/bin/python" -m twrpdtgen recovery.img -o gen
 
           TREE="$FOX_DIR/device/xiaomi/onclite"
           mkdir -p "$TREE/prebuilt"
